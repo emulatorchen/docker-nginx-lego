@@ -51,6 +51,25 @@ jobs:
       matrix:
         base: ${{ fromJSON(needs.stale.outputs.bases) }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # A refresh is worth a PR only when it fixes a CVE in a package the image
+      # uses; the image built on this base lists those (runtime_packages.sh).
+      - name: List the packages the image on this base uses
+        env:
+          IMAGE: ${{ matrix.base.image }}
+        run: |
+          df=$(grep -l -F "FROM ${IMAGE}@" src/Dockerfile src/Dockerfile-alpine src/Dockerfile-ubuntu | awk 'NR == 1')
+          [ -n "$df" ] || { echo "::error::no Dockerfile is built FROM ${IMAGE}"; exit 1; }
+          docker build -q -t "ours:check" -f "$df" src > /dev/null
+          docker run --rm --user 0 --entrypoint cat ours:check \
+            /usr/local/share/nginx-lego/runtime-packages > runtime-packages.txt
+          [ -s runtime-packages.txt ] || { echo "::error::the image built FROM ${IMAGE} lists no packages it uses"; exit 1; }
+          echo "${df} (FROM ${IMAGE}) uses $(grep -c . runtime-packages.txt) OS packages"
+
       - name: Scan the pinned base
         uses: lhotari/sandboxed-trivy-action@f01374b6cc3bf7264ab238293e94f6db7ada6dd0 # v1.0.2
         with:
@@ -74,13 +93,20 @@ jobs:
         env:
           IMAGE: ${{ matrix.base.image }}
         run: |
+          # <CVE> <package>, one per line, of an image's OS packages.
           ids() {
-            jq -r '[.Results[]?.Vulnerabilities[]? | .VulnerabilityID] | unique[]' "$1"
+            jq -r '.Results[]? | select(.Class == "os-pkgs") | .Vulnerabilities[]? | "\(.VulnerabilityID)\t\(.PkgName)"' "$1" \
+              | LC_ALL=C sort -u
           }
-          fixed=$(comm -23 <(ids old.json | sort) <(ids new.json | sort) | paste -sd ' ' -)
+          # A CVE is fixed when the rebuilt base no longer has it at all; it counts when
+          # one of its packages is used by the image.
+          comm -23 <(ids old.json | cut -f1 | LC_ALL=C sort -u) <(ids new.json | cut -f1 | LC_ALL=C sort -u) > gone.txt
+          used=$(awk -F'\t' 'NR == FNR { u[$1] = 1; next } ($2 in u) { print $1 }' \
+                   runtime-packages.txt <(ids old.json) | LC_ALL=C sort -u | comm -12 - gone.txt | paste -sd ' ' -)
+          other=$(grep -c . gone.txt || true)
           name=$(echo "${IMAGE}" | tr ':/' '__')
-          printf '%s|%s\n' "${IMAGE}" "${fixed:-none}" > "fixed-${name}.txt"
-          echo "${IMAGE}: ${fixed:-no CRITICAL/HIGH CVE fixed}"
+          printf '%s|%s|%s\n' "${IMAGE}" "${used:-none}" "${other}" > "fixed-${name}.txt"
+          echo "${IMAGE}: fixes ${other} CRITICAL/HIGH CVEs; in used packages: ${used:-none}"
           echo "name=${name}" >> "$GITHUB_OUTPUT"
 
       - name: Upload the result
@@ -113,8 +139,24 @@ jobs:
           path: ${{ runner.temp }}/fixed
           merge-multiple: true
 
+      # Only a refresh that fixes a CVE in a package the images use opens a PR. When
+      # the scans did not all finish, that cannot be told, so no PR either.
       - name: Re-pin the bases and write the PR body
+        id: body
+        env:
+          SCAN_RESULT: ${{ needs.scan.result }}
         run: |
+          if [ "$SCAN_RESULT" != success ] || ! ls "${RUNNER_TEMP}"/fixed/fixed-*.txt > /dev/null 2>&1; then
+            echo "::warning::the base scans did not all finish, so it is unknown what the refresh fixes; no PR"
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! cut -d'|' -f2 "${RUNNER_TEMP}"/fixed/fixed-*.txt | grep -vx none > /dev/null; then
+            echo "The rebuilt bases fix no CRITICAL/HIGH CVE in a package the images use; no PR:"
+            cat "${RUNNER_TEMP}"/fixed/fixed-*.txt
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           .github/base_digests.sh --update > "${RUNNER_TEMP}/stale.txt"
           {
             echo "Upstream rebuilt these base image tags in place (same version, new digest):"
@@ -124,21 +166,19 @@ jobs:
             awk '{ printf "| `%s` | `%s` | `%s` | `%s` |\n", $1, $2, substr($3, 1, 19), substr($4, 1, 19) }' \
               "${RUNNER_TEMP}/stale.txt"
             echo
-            echo "**CRITICAL/HIGH CVEs the new bases fix:**"
-            if ls "${RUNNER_TEMP}"/fixed/fixed-*.txt > /dev/null 2>&1; then
-              cat "${RUNNER_TEMP}"/fixed/fixed-*.txt | while IFS='|' read -r image fixed; do
-                echo "- \`${image}\`: ${fixed}"
-              done
-            else
-              echo "- not available; the scans in this PR's build show the current state"
-            fi
+            echo "**CRITICAL/HIGH CVEs the new bases fix in packages the images use:**"
+            cat "${RUNNER_TEMP}"/fixed/fixed-*.txt | while IFS='|' read -r image used other; do
+              echo "- \`${image}\`: ${used} (${other} fixed in all)"
+            done
             echo
             echo "This PR was opened automatically by the \`check-base-digests\` workflow."
             echo "The build CI rebuilds and tests every image variant on the new bases."
           } > "${RUNNER_TEMP}/body.md"
           cat "${RUNNER_TEMP}/body.md"
+          echo "open=true" >> "$GITHUB_OUTPUT"
 
       - name: Open pull request
+        if: steps.body.outputs.open == 'true'
         uses: peter-evans/create-pull-request@c0f553fe549906ede9cf27b5156039d195d2ece0 # v8.1.0
         with:
           token: ${{ secrets.CVE_AUTOFIX_TOKEN }}

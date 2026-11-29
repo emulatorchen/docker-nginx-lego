@@ -758,6 +758,17 @@ jobs:
             echo "" >> $GITHUB_STEP_SUMMARY
           done
 
+      # Each released image lists the OS packages its features use. Issues are opened
+      # only for CVEs in those packages, or in nginx or lego (upstream's to fix).
+      - name: List the packages each released image uses
+        run: |
+          for pair in debian:latest alpine:latest-alpine ubuntu:latest-ubuntu; do
+            VARIANT=${pair%%:*}
+            docker run --rm --user 0 --entrypoint cat "emulator/docker-nginx-lego:${pair#*:}" \
+              /usr/local/share/nginx-lego/runtime-packages > "runtime-packages-${VARIANT}.txt" \
+              || echo "::warning::emulator/docker-nginx-lego:${pair#*:} has no list of the packages it uses; no issues from it"
+          done
+
       - name: Create or update GitHub Issues for new CVEs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -766,42 +777,31 @@ jobs:
         run: |
           TODAY=$(date +%Y-%m-%d)
 
-          ALL_CVES=$(for VARIANT in debian alpine ubuntu; do
+          # <variant> <CVE> <severity> <package> <fixed or -> <os|upstream>
+          : > findings.tsv
+          for VARIANT in debian alpine ubuntu; do
             [ -f "trivy-${VARIANT}.json" ] || continue
-            jq -r '.Results[]?.Vulnerabilities[]? |
-              select(.Severity == "CRITICAL" or .Severity == "HIGH") |
-              .VulnerabilityID' "trivy-${VARIANT}.json"
-          done | sort -u)
+            .github/reachable_cves.sh "trivy-${VARIANT}.json" "runtime-packages-${VARIANT}.txt" \
+              | awk -v v="$VARIANT" '{ print v "\t" $0 }' >> findings.tsv || true
+          done
+          ALL_CVES=$(cut -f2 findings.tsv | sort -u)
 
           if [ -z "$ALL_CVES" ]; then
-            echo "No CRITICAL/HIGH CVEs found." >> $GITHUB_STEP_SUMMARY
+            echo "No CRITICAL/HIGH CVE in a package the images use, nor in nginx or lego." >> $GITHUB_STEP_SUMMARY
             exit 0
           fi
 
-          echo "$ALL_CVES" | while read -r CVE_ID; do
+          while read -r CVE_ID; do
             [ -z "$CVE_ID" ] && continue
-            AFFECTED=""
-            FIX_VERSIONS=""
-            SEVERITY=""
-            PKG=""
-            for VARIANT in debian alpine ubuntu; do
-              [ -f "trivy-${VARIANT}.json" ] || continue
-              ROW=$(jq -r --arg cve "$CVE_ID" '
-                .Results[]?.Vulnerabilities[]? |
-                select(.VulnerabilityID == $cve and (.Severity == "CRITICAL" or .Severity == "HIGH")) |
-                "\(.Severity)\t\(.PkgName)\t\(.FixedVersion // "unknown")"
-              ' "trivy-${VARIANT}.json" | head -1)
-              [ -z "$ROW" ] && continue
-              SEVERITY=$(echo "$ROW" | cut -f1)
-              PKG=$(echo "$ROW" | cut -f2)
-              FIXED=$(echo "$ROW" | cut -f3)
-              AFFECTED="${AFFECTED} ${VARIANT}"
-              FIX_VERSIONS="${FIX_VERSIONS} ${VARIANT}:${FIXED}"
-            done
-            [ -z "$AFFECTED" ] && continue
+            ROWS=$(awk -F'\t' -v c="$CVE_ID" '$2 == c' findings.tsv)
+            [ -z "$ROWS" ] && continue
+            SEVERITY=$(awk -F'\t' 'NR == 1 { print $3 }' <<< "$ROWS")
+            PKG=$(awk -F'\t' 'NR == 1 { print $4 }' <<< "$ROWS")
+            AFFECTED=$(awk -F'\t' '{ printf " %s", $1 }' <<< "$ROWS")
+            FIX_VERSIONS=$(awk -F'\t' '{ printf " %s:%s", $1, ($5 == "-" ? "unknown" : $5) }' <<< "$ROWS")
 
             EXISTING=$(gh issue list --repo "$REPO" --label security \
-              --search "${CVE_ID}" --state open --json number --jq '.[0].number' 2>/dev/null || echo "")
+              --search "${CVE_ID}" --state open --json number --jq '.[0].number // empty' 2>/dev/null || echo "")
 
             if [ -n "$EXISTING" ]; then
               gh issue comment "$EXISTING" --repo "$REPO" \
@@ -825,7 +825,7 @@ jobs:
                 --label security \
                 --label "severity:$(echo "$SEVERITY" | tr '[:upper:]' '[:lower:]')"
             fi
-          done
+          done <<< "$ALL_CVES"
 
   cleanup_git:
     name: "Delete git tag on failure or cancellation"
