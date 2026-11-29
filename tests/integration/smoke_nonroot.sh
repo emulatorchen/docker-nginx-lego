@@ -3,7 +3,8 @@
 # root: binding ports 80 and 443, issuing a certificate, writing dhparams, the
 # renewal loop and its SIGHUP restart, reloading Nginx, sharing certificates
 # through NGINX_LEGO_CERT_GROUP, running under a uid the platform forces, and
-# refusing to start on a volume it cannot write.
+# refusing to start on a volume it cannot write. It also checks the image's list
+# of the OS packages its features use, which the vulnerability scans act on.
 #
 # The local CA issues the certificate, so this needs no network and no secrets.
 #
@@ -165,5 +166,18 @@ wait_for_log "${id}-uid" "Autorenewal service will now sleep" 1
 [ "$(curl -fsSk "https://$(docker port "${id}-uid" 443/tcp | head -n 1)/")" = "smoke ok" ] \
     || fail "no answer on port 443 as uid 4321:0"
 ok "works as a platform-assigned uid in group 0"
+
+# The scans pin packages and open CVE issues only for the packages the image says
+# its features use: nginx and what it loads must be there, and the libraries only
+# unloaded nginx modules or other unused packages need must not.
+pkgs=$(docker run --rm --entrypoint cat "${image}" /usr/local/share/nginx-lego/runtime-packages) \
+    || fail "the image has no list of the packages it uses"
+for want in '^nginx$' '^(libssl3t64|libssl3)$' '^(libpcre2-8-0|pcre2)$' '^(zlib1g|zlib)$' '^bash$'; do
+    grep -qE "${want}" <<< "${pkgs}" || fail "runtime-packages lacks ${want}"
+done
+for unused in '^libxml2' '^libsqlite3' '^libtiff' '^libx11' '^libexpat' '^nginx-module-'; do
+    if grep -qE "${unused}" <<< "${pkgs}"; then fail "runtime-packages lists ${unused}, which nothing uses"; fi
+done
+ok "lists the packages its features use, and none of the unused ones"
 
 echo "all non-root checks passed for ${image}"

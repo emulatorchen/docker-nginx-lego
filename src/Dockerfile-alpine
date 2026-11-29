@@ -98,6 +98,11 @@ VOLUME /etc/letsencrypt
 # covers packages installed by earlier layers, including the CVE pin block.
 RUN /scripts/cve_mitigations.sh alpine
 
+# FORK: not present upstream. Do not drop when syncing this file; see UPSTREAM_SYNC.md.
+# The OS packages this image's features use, for the scans: CVE pins and issues
+# are opened only for these. After the step above, so it sees every package.
+RUN /scripts/runtime_packages.sh alpine > /usr/local/share/nginx-lego/runtime-packages
+
 # FORK: run as the nginx user prepared above; see UPSTREAM_SYNC.md.
 USER 101:101
 
