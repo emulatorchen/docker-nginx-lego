@@ -23,6 +23,16 @@ _Avoid_: base version
 Moving a base pin to the newer digest of the same tag to pick up upstream fixes.
 _Avoid_: base upgrade (that changes the version), rebuild
 
+**Used package**:
+An OS package of an image variant that ships a program the image runs, or a
+library such a program loads. Only a CVE in a used package gets a pin or an issue.
+_Avoid_: reachable package, runtime dependency
+
+**Upstream finding**:
+A CVE in nginx itself or in a Go module built into lego: only an upstream release
+fixes it, so it gets an issue and never a pin.
+_Avoid_: transitive CVE
+
 ### Certificates
 
 **Certificate name**:
