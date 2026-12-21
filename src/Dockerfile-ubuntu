@@ -11,7 +11,7 @@ LABEL maintainer="emulatorchen"
 # LEGO_VERSION and the checksum pins after verifying lego's attestations.
 # Skip all certbot/Python changes from upstream — they are intentionally removed.
 
-ARG NGINX_VERSION=1.31.10
+ARG NGINX_VERSION=1.31.11
 ARG LEGO_VERSION=5.6.0
 # The lego tarball each architecture must match. Set them with
 # .github/lego_pins.sh --update <version>, which writes them only after gh has
