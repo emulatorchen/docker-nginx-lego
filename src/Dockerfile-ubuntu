@@ -12,14 +12,14 @@ LABEL maintainer="emulatorchen"
 # Skip all certbot/Python changes from upstream — they are intentionally removed.
 
 ARG NGINX_VERSION=1.31.10
-ARG LEGO_VERSION=5.6.0
+ARG LEGO_VERSION=5.10.3
 # The lego tarball each architecture must match. Set them with
 # .github/lego_pins.sh --update <version>, which writes them only after gh has
 # verified that lego's release workflow attested each tarball.
-ARG LEGO_SHA256_AMD64=f02fc11b6f56b97e387fa7caa0268f86f5a336953b22458e6430e4651fea439a
-ARG LEGO_SHA256_386=1e34109520ddc7c9cf0c269108d7a39e922ff40f394addd8f44682a2e7cfe3ed
-ARG LEGO_SHA256_ARM64=34d87a6552d69390c4a4560237045c47713a8e148d899e16db0e97040894ed1f
-ARG LEGO_SHA256_ARMV7=2cf63a16f080556e9b03c2b8aa049eabe9c986e65d46270726f86d5a376ef1b5
+ARG LEGO_SHA256_AMD64=7cc659e72831edb002a772269b8c23eddb258f620ab2b3406bda52ea3223aa24
+ARG LEGO_SHA256_386=5ecc590bc1aa4d4b8e72cc90194e979ceac86bb34eb63ffbdfb64209e2d88156
+ARG LEGO_SHA256_ARM64=0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999
+ARG LEGO_SHA256_ARMV7=cee174c4014bc5007e02edc5d3e073c80f35ff86423ba7e3b930a1cb31347eb1
 ARG TARGETARCH
 ARG TARGETVARIANT
 
