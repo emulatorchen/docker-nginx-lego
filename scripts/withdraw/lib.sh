@@ -87,10 +87,22 @@ hub_jwt() {
 hub_page_live() { curl -sf --retry 3 --max-time 30 "https://hub.docker.com/v2/repositories/${HUB_REPO}/" | jq -er '.full_description // ""'; }
 
 # The published releases, newest first, excluding TAG. Fails when it cannot list.
+# A release counts only when its tag has the release form and names a commit in
+# the history of this checkout (the default branch): its page goes back on
+# Docker Hub and latest moves to its image, so a tag made or moved anywhere
+# else must not become the release to go back to.
 other_releases() {
-  gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 100 \
-    --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' \
-    | grep -E '^lego[0-9]' | grep -vxF "$TAG"
+  local list t
+  list=$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 100 \
+           --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName') || return 1
+  while IFS= read -r t; do
+    if [ -z "$t" ] || [ "$t" = "$TAG" ] || ! is_release_tag "$t"; then continue; fi
+    if ! git merge-base --is-ancestor "refs/tags/${t}^{commit}" HEAD 2>/dev/null; then
+      echo "::warning::release ${t} is left out: its tag is not in the default branch's history" >&2
+      continue
+    fi
+    printf '%s\n' "$t"
+  done <<< "$list"
 }
 
 # Whether a tag's immutability rule covers it, from the public settings.
