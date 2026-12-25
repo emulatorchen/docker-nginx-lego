@@ -106,6 +106,13 @@ jobs:
             jq -r '.Results[]? | select(.Class == "os-pkgs") | .Vulnerabilities[]? | "\(.VulnerabilityID)\t\(.PkgName)"' "$1" \
               | LC_ALL=C sort -u
           }
+          # The IDs go into the pull request's body: refuse a finding with a character
+          # no CVE ID or package name has, as reachable_cves.sh does.
+          all=$(ids old.json; ids new.json)
+          if [ -n "${all}" ] && grep -vqE $'^[A-Za-z0-9][A-Za-z0-9._:-]*\t[a-z0-9][a-z0-9._+-]*$' <<< "${all}"; then
+            echo "::error::a finding with a character no CVE ID or package name has"
+            exit 1
+          fi
           # A CVE is fixed when the rebuilt base no longer has it at all; it counts when
           # one of its packages is used by the image.
           comm -23 <(ids old.json | cut -f1 | LC_ALL=C sort -u) <(ids new.json | cut -f1 | LC_ALL=C sort -u) > gone.txt

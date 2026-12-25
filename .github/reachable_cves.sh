@@ -13,7 +13,11 @@
 #             bumpers open the pull request once that release exists
 #   unused    (only with --all) an OS package nothing in the image uses: no
 #             pull request and no issue
-# Exit status: 0, or 2 when an input is missing or not what it should be.
+# The pipeline writes the package and the fixed version into a Dockerfile RUN
+# line and the rest into issues, so a finding with a character no CVE ID,
+# package name or version has is refused, never passed on.
+# Exit status: 0, 2 when an input is missing or not what it should be, 3 when a
+# finding has such a character.
 set -euo pipefail
 
 json=${1:-}
@@ -28,7 +32,16 @@ if [ ! -s "$pkgs" ]; then
     exit 2
 fi
 
-jq -r --rawfile used "$pkgs" --arg mode "$mode" '
+if ! found=$(jq -r --rawfile used "$pkgs" --arg mode "$mode" '
+  def ok($re): if type == "string" then test($re) else false end;
+  # An OS package name is lowercase (Debian, Alpine); a Go module path has capitals
+  # and slashes, and its fixed version can be a list ("0.33.0, 0.36.0").
+  def safe($kind):
+    (.[0] | ok("^[A-Za-z0-9][A-Za-z0-9._:-]*$"))
+    and (.[2] | ok(if $kind == "upstream" then "^[A-Za-z0-9][A-Za-z0-9._+/~-]*$"
+                   else "^[a-z0-9][a-z0-9._+-]*$" end))
+    and (.[3] == "-" or (.[3] | ok(if $kind == "upstream" then "^[A-Za-z0-9][A-Za-z0-9._+~:, -]*$"
+                                   else "^[A-Za-z0-9][A-Za-z0-9._+~:-]*$" end)));
   ($used | split("\n") | map(select(length > 0) | {(.): true}) | add) as $u
   | .Results[]? as $r
   | $r.Vulnerabilities[]?
@@ -40,5 +53,10 @@ jq -r --rawfile used "$pkgs" --arg mode "$mode" '
   | select($kind != "unused" or $mode == "--all")
   | [.VulnerabilityID, .Severity, .PkgName,
      (if (.FixedVersion // "") == "" then "-" else .FixedVersion end), $kind]
-  | @tsv
-' "$json" | LC_ALL=C sort -u
+  | if safe($kind) then @tsv
+    else error("a finding with a character no CVE ID, package or version has: \(tojson)") end
+' "$json"); then
+    echo "reachable_cves.sh: refused the findings of ${json}" >&2
+    exit 3
+fi
+[ -z "$found" ] || printf '%s\n' "$found" | LC_ALL=C sort -u
