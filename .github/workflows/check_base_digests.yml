@@ -184,11 +184,23 @@ jobs:
           cat "${RUNNER_TEMP}/body.md"
           echo "open=true" >> "$GITHUB_OUTPUT"
 
+      # The owner's GitHub App opens the PR, not a personal token: its token lasts an
+      # hour, reaches only this repository, and cannot approve the PR it opens.
+      - name: Get a token for the app
+        id: app
+        if: steps.body.outputs.open == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RULES_GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RULES_GATE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Open pull request
         if: steps.body.outputs.open == 'true'
         uses: peter-evans/create-pull-request@c0f553fe549906ede9cf27b5156039d195d2ece0 # v8.1.0
         with:
-          token: ${{ secrets.CVE_AUTOFIX_TOKEN }}
+          token: ${{ steps.app.outputs.token }}
           branch: "bump/base-digests"
           add-paths: |
             src/Dockerfile
