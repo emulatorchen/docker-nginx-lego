@@ -288,3 +288,112 @@ EOF
   grep -q -- ".github/workflows/ci.yml" "${BATS_TEST_TMPDIR}/zizmor-args"
   ! grep -qE -- "(^| )\.github/workflows/?( |$)" "${BATS_TEST_TMPDIR}/zizmor-args"
 }
+
+# release <file> <publish job's needs: value> [<publish job's if: value>] [<approval job line>]:
+# a workflow whose job "publish" reads the release environment, and whose job
+# release_approval is the approval.
+release() {
+  {
+    printf 'name: r\non:\n  workflow_dispatch:\npermissions:\n  contents: read\nconcurrency:\n  group: r\njobs:\n'
+    printf '  release_approval:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    environment: release-approval\n'
+    [ -z "${4:-}" ] || printf '    %s\n' "$4"
+    printf '    steps:\n      - run: echo approved\n'
+    printf '  release_approval_x:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo not an approval\n'
+    printf '  publish:\n    needs: %s\n' "$2"
+    [ -z "${3:-}" ] || printf '    if: %s\n' "$3"
+    printf '    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    environment: release\n    steps:\n      - run: echo publish\n'
+  } > "${WF}/$1"
+}
+
+@test "a job reads the release environment only after the approval succeeded" {
+  release plain.yml '[release_approval]'
+  release wrapped.yml '[release_approval]' "\${{ !cancelled() && needs.release_approval.result == 'success' }}"
+  release bare.yml '[release_approval, release_approval_x]' "always() && needs.release_approval.result == 'success'"
+  run_gate
+  grep -qF "ok    plain.yml:publish (release) behind release-approval" <<< "${output}"
+  grep -qF "ok    wrapped.yml:publish (release) behind release-approval" <<< "${output}"
+  grep -qF "ok    bare.yml:publish (release) behind release-approval" <<< "${output}"
+}
+
+@test "a job named like the approval, or one that runs whatever the approval did, is no way through" {
+  release prefix.yml '[release_approval_x]'
+  release always.yml '[release_approval]' 'always()'
+  release either.yml '[release_approval]' "always() || needs.release_approval.result == 'success'"
+  release comment.yml '[release_approval]' "always() # && needs.release_approval.result == 'success'"
+  release string.yml '[release_approval]' "\${{ always() }} && needs.release_approval.result == 'success'"
+  release lenient.yml '[release_approval]' '' 'continue-on-error: true'
+  run_gate
+  for f in prefix always either comment string lenient; do
+    grep -qF "FAIL  ${f}.yml:publish reads the release environment without passing release-approval" <<< "${output}"
+  done
+  grep -qF "FAIL  lenient.yml:release_approval is the approval with continue-on-error" <<< "${output}"
+}
+
+@test "an environment, a job or a key the rules cannot read is refused" {
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a:\n    environment: "release"\n    runs-on: ubuntu-latest\n' > "${WF}/quoted.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a:\n    environment:\n      name: release\n    runs-on: ubuntu-latest\n' > "${WF}/map.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a:\n    environment: Release\n    runs-on: ubuntu-latest\n' > "${WF}/case.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  "a":\n    runs-on: ubuntu-latest\n' > "${WF}/qjob.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a:\n     environment: release\n     runs-on: ubuntu-latest\n' > "${WF}/indent.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a: {runs-on: ubuntu-latest, environment: release}\n' > "${WF}/flow.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\nenv:\n  E: &e release\njobs:\n  a:\n    environment: *e\n    runs-on: ubuntu-latest\n' > "${WF}/alias.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a:\n    "environment": release\n    runs-on: ubuntu-latest\n' > "${WF}/qkey.yml"
+  run_gate
+  grep -qE "FAIL  quoted\.yml:[0-9]+ an environment not named plainly in lowercase" <<< "${output}"
+  grep -qE "FAIL  map\.yml:[0-9]+ an environment not named plainly in lowercase" <<< "${output}"
+  grep -qE "FAIL  case\.yml:[0-9]+ an environment not named plainly in lowercase" <<< "${output}"
+  grep -qE "FAIL  qjob\.yml:[0-9]+ a job not written as" <<< "${output}"
+  grep -qE "FAIL  indent\.yml:[0-9]+ expected 4 spaces of indentation here, not 5" <<< "${output}"
+  grep -qE "FAIL  flow\.yml:[0-9]+ a job not written as" <<< "${output}"
+  grep -qE "FAIL  alias\.yml:[0-9]+ a YAML anchor, alias, tag or merge key" <<< "${output}"
+  grep -qE "FAIL  qkey\.yml:[0-9]+ a job key not written as" <<< "${output}"
+}
+
+@test "text blocks, a quoted key one level down and an empty permissions map pass the layout rule" {
+  printf '%s\n' 'name: x' 'on:' '  workflow_dispatch:' 'jobs:' '  a:' '    permissions:' \
+    '      contents: read' '      "id-token": write' '    runs-on: ubuntu-latest' '    steps:' \
+    '      - uses: peter-evans/create-pull-request@c0f553fe549906ede9cf27b5156039d195d2ece0 # v8.1.0' \
+    '        with:' '          body: |' '            - **From:** 1' '            * item &more' > "${WF}/ci.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a:\n    permissions: {}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n' > "${WF}/empty.yml"
+  run_gate
+  grep -qF "ok    every job in the plain layout" <<< "${output}"
+}
+
+@test "a secret read other than by name, or outside a job, is refused" {
+  workflow index.yml "      - run: echo \"\${{ secrets['DOCKERHUB_RELEASE_TOKEN'] }}\""
+  workflow all.yml "      - run: echo \"\${{ toJSON(secrets) }}\""
+  workflow spaced.yml "      - run: echo \"\${{ secrets .X }}\""
+  printf 'name: x\non:\n  workflow_dispatch:\nenv:\n  T: %s\njobs:\n  a:\n    runs-on: ubuntu-latest\n' \
+    "\${{ secrets.CVE_AUTOFIX_TOKEN }}" > "${WF}/top.yml"
+  workflow named.yml "      - run: echo \"\${{ secrets.GITHUB_TOKEN }}\""
+  run_gate
+  grep -qE "FAIL  index\.yml:[0-9]+ reads secrets other than as secrets.<NAME>" <<< "${output}"
+  grep -qE "FAIL  all\.yml:[0-9]+ reads secrets other than as secrets.<NAME>" <<< "${output}"
+  grep -qE "FAIL  spaced\.yml:[0-9]+ reads secrets other than as secrets.<NAME>" <<< "${output}"
+  grep -qE "FAIL  top\.yml:[0-9]+ reads a secret outside a job" <<< "${output}"
+  [[ "${output}" != *"FAIL  named.yml"* ]]
+}
+
+@test "a secret name in lowercase is still that secret" {
+  workflow lower.yml "      - run: echo \"\${{ secrets.dockerhub_release_token }}\""
+  run_gate
+  grep -qF "FAIL  lower.yml:build uses Docker Hub credentials outside a gated environment" <<< "${output}"
+  grep -qF "FAIL  lower.yml:build reads a privileged secret without an environment" <<< "${output}"
+}
+
+@test "only the listed jobs reach an environment that holds the app's key" {
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  verdict:\n    environment: rules-gate\n    runs-on: ubuntu-latest\n  other:\n    environment: cve-autofix\n    runs-on: ubuntu-latest\n' > "${WF}/rules_gate.yml"
+  run_gate
+  grep -qF "ok    rules_gate.yml:verdict (rules-gate) listed" <<< "${output}"
+  grep -qF "FAIL  rules_gate.yml:other is in the cve-autofix environment and not listed" <<< "${output}"
+}
+
+@test "write-all and quoted write permissions count as write" {
+  printf 'name: x\non:\n  workflow_dispatch:\npermissions: write-all\njobs:\n  a:\n    runs-on: ubuntu-latest\n' > "${WF}/top.yml"
+  printf 'name: x\non:\n  workflow_dispatch:\njobs:\n  a:\n    permissions: write-all\n    runs-on: ubuntu-latest\n  b:\n    permissions:\n      "packages": "write"\n    runs-on: ubuntu-latest\n' > "${WF}/job.yml"
+  run_gate
+  grep -qF "FAIL  top.yml: workflow-level write permission" <<< "${output}"
+  grep -qF "FAIL  job.yml:a asks for packages: write without passing release-approval" <<< "${output}"
+  grep -qF "FAIL  job.yml:b asks for packages: write without passing release-approval" <<< "${output}"
+  grep -qE "FAIL  jobs that can start workflows: .*job\.yml:a" <<< "${output}"
+}

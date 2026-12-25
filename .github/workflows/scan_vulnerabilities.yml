@@ -271,7 +271,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          token: ${{ secrets.CVE_AUTOFIX_TOKEN }}
           persist-credentials: false
 
       - name: Set up QEMU for multi-arch pin verification
@@ -292,9 +291,21 @@ jobs:
           pattern: trivy-*
           merge-multiple: true
 
+      # The owner's GitHub App pushes the branch and opens the PR, not a personal
+      # token: its token lasts an hour, reaches only this repository, and cannot
+      # approve the PR it opens.
+      - name: Get a token for the app
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RULES_GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RULES_GATE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Create auto-fix PR if applicable
         env:
-          GH_TOKEN: ${{ secrets.CVE_AUTOFIX_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_ISSUE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |

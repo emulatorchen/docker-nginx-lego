@@ -106,6 +106,13 @@ jobs:
             jq -r '.Results[]? | select(.Class == "os-pkgs") | .Vulnerabilities[]? | "\(.VulnerabilityID)\t\(.PkgName)"' "$1" \
               | LC_ALL=C sort -u
           }
+          # The IDs go into the pull request's body: refuse a finding with a character
+          # no CVE ID or package name has, as reachable_cves.sh does.
+          all=$(ids old.json; ids new.json)
+          if [ -n "${all}" ] && grep -vqE $'^[A-Za-z0-9][A-Za-z0-9._:-]*\t[a-z0-9][a-z0-9._+-]*$' <<< "${all}"; then
+            echo "::error::a finding with a character no CVE ID or package name has"
+            exit 1
+          fi
           # A CVE is fixed when the rebuilt base no longer has it at all; it counts when
           # one of its packages is used by the image.
           comm -23 <(ids old.json | cut -f1 | LC_ALL=C sort -u) <(ids new.json | cut -f1 | LC_ALL=C sort -u) > gone.txt
@@ -184,11 +191,23 @@ jobs:
           cat "${RUNNER_TEMP}/body.md"
           echo "open=true" >> "$GITHUB_OUTPUT"
 
+      # The owner's GitHub App opens the PR, not a personal token: its token lasts an
+      # hour, reaches only this repository, and cannot approve the PR it opens.
+      - name: Get a token for the app
+        id: app
+        if: steps.body.outputs.open == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RULES_GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RULES_GATE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Open pull request
         if: steps.body.outputs.open == 'true'
         uses: peter-evans/create-pull-request@c0f553fe549906ede9cf27b5156039d195d2ece0 # v8.1.0
         with:
-          token: ${{ secrets.CVE_AUTOFIX_TOKEN }}
+          token: ${{ steps.app.outputs.token }}
           branch: "bump/base-digests"
           add-paths: |
             src/Dockerfile
